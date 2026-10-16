@@ -42,6 +42,7 @@ class EngineConfig:
     prompt_cache_entries: int = 6
     release_evicted_caches: bool = False
     wired_limit: bool = False
+    kv_fused_decode: bool = False
 
     @classmethod
     def read(cls, path):
@@ -83,8 +84,9 @@ class EngineConfig:
             "prompt_cache_entries": _int(self.prompt_cache_entries) and self.prompt_cache_entries >= 1,
             "release_evicted_caches": isinstance(self.release_evicted_caches, bool),
             "wired_limit": isinstance(self.wired_limit, bool),
+            "kv_fused_decode": isinstance(self.kv_fused_decode, bool) and (not self.kv_fused_decode or self.kv_bits == 8),
         }
         for key, ok in rules.items():
             if not ok:
                 raise ValueError(f"{key} = {getattr(self, key)!r} is not allowed "
-                                 f"(kv_bits: {KV_BITS}, eviction: {EVICTION})")
+                                 f"(kv_bits: {KV_BITS}, eviction: {EVICTION}, kv_fused_decode: kv_bits = 8 only)")

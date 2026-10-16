@@ -394,3 +394,40 @@ def test_one_kv_session_without_the_ssd_tier_warns(packed, monkeypatch):
     monkeypatch.setattr("moestream.load.free_bytes", lambda: 10**12)
     with pytest.warns(UserWarning, match="kv_sessions = 1.*kv_tier"):
         load(EngineConfig(pack_dir=str(out), memory_gb=8.0, kv_bits=0, context_tokens=1024, kv_tier=False))
+
+
+def _greedy(model, ids, n):
+    cache, out = model.make_cache(), []
+    logits = model(ids, cache=cache)
+    for _ in range(n):
+        t = mx.argmax(logits[:, -1], axis=-1).reshape(1, 1)
+        out.append(t.item())
+        logits = model(t, cache=cache)
+    return out
+
+
+def test_kv_fused_decode_needs_8_bit_kv(packed):
+    out, _ = packed
+    with pytest.raises(ValueError, match="kv_fused_decode"):
+        load(out, slots=4, kv_bits=0, kv_fused_decode=True)
+
+
+@pytest.mark.skipif(mx.default_device() == mx.cpu, reason="the fused kernel is a Metal kernel")
+def test_kv_fused_decode_gives_the_unfused_q8_tokens(tmp_path, monkeypatch):
+    monkeypatch.setitem(TINY, "head_dim", 128)  # the kernel's layout: 32 lanes x 4 dims
+    d, _ = quantized_model_dir(tmp_path)
+    out = tmp_path / "packed"
+    pack(d, out)
+    plain, _ = load(out, slots=4, kv_bits=8)
+    fused, _ = load(out, slots=4, kv_bits=8, kv_fused_decode=True)
+    full = [c for c, t in zip(fused.make_cache(), TINY["layer_types"]) if t == "full_attention"]
+    assert all(c.fused_decode and not hasattr(c, "bits") for c in full)
+    import laguna_mlx.q8_attn as q8
+
+    calls, kernel = [], q8.q8_decode_attention
+    monkeypatch.setattr(q8, "q8_decode_attention", lambda *a: calls.append(1) or kernel(*a))
+    ids = _ids(300)  # past one 256-row cache step
+    want = _greedy(plain, ids, 24)
+    assert not calls
+    assert _greedy(fused, ids, 24) == want
+    assert len(calls) == 24 * len(full)  # every decode step, every full-attention layer, through the kernel

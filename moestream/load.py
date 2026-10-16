@@ -25,7 +25,7 @@ def _per_layer_slots(layers, E, stride, budget, cal, floor):
 
 
 def load(pack_dir, *, slots=None, budget_gb=None, memory_gb=None, calibration=None, half_life=None,
-         target_ctx=32768, kv_bits=0, eviction="lfu", floor=16, context_tokens=None):
+         target_ctx=32768, kv_bits=0, eviction="lfu", floor=16, context_tokens=None, kv_fused_decode=False):
     """target_ctx: KV tokens reserved (all sessions); context_tokens: one session, which sets the
     prefill activation reserve (defaults to target_ctx)."""
     if isinstance(pack_dir, EngineConfig):
@@ -38,7 +38,7 @@ def load(pack_dir, *, slots=None, budget_gb=None, memory_gb=None, calibration=No
         # other conversations in the SSD tier; 2 adds one stored conversation cache in RAM
         model, tok = load(c.pack_dir, memory_gb=c.memory_gb, calibration=c.calibration, half_life=c.half_life,
                           target_ctx=c.kv_sessions * c.context_tokens, kv_bits=c.kv_bits, eviction=c.eviction,
-                          floor=floor, context_tokens=c.context_tokens)
+                          floor=floor, context_tokens=c.context_tokens, kv_fused_decode=c.kv_fused_decode)
         if not c.lookahead:  # the tuner's per-layer lookahead knob, all off
             for l in model.layers:
                 if hasattr(l.mlp, "io"):
@@ -102,8 +102,11 @@ def load(pack_dir, *, slots=None, budget_gb=None, memory_gb=None, calibration=No
         from laguna_mlx.cache import make_quantized_cache
 
         gs = 64 if args.head_dim % 64 == 0 else 32
-        make_quantized_cache(model, bits=kv_bits, group_size=gs)  # bad head_dim fails here, not mid-generation
-        model.make_cache = lambda: make_quantized_cache(model, bits=kv_bits, group_size=gs)
+        # fused: lagunaLab's 8-bit decode attention kernel on single-token steps (prefill unchanged)
+        make_quantized_cache(model, bits=kv_bits, group_size=gs, fused_decode=kv_fused_decode)  # bad head_dim fails here
+        model.make_cache = lambda: make_quantized_cache(model, bits=kv_bits, group_size=gs, fused_decode=kv_fused_decode)
+    elif kv_fused_decode:
+        raise ValueError("kv_fused_decode needs kv_bits = 8")
     n = sum(per.values())
     reserve = ""
     if slots is None and budget_gb is None:
@@ -111,7 +114,7 @@ def load(pack_dir, *, slots=None, budget_gb=None, memory_gb=None, calibration=No
         k = target_ctx // ctx
         reserve = f", KV for {k} session{'s' if k != 1 else ''} of {ctx} tokens, activations {act / GB:.2f} GB reserved"
     print(f"moeStream: {n} slots ({n * stride / GB:.2f} GB), per layer {min(per.values())}-{max(per.values())}, "
-          f"half-life {half_life:g}, eviction {eviction}, kv {kv_bits or 16}-bit{reserve}", file=sys.stderr)
+          f"half-life {half_life:g}, eviction {eviction}, kv {kv_bits or 16}-bit{' fused decode' if kv_fused_decode else ''}{reserve}", file=sys.stderr)
     tok = None
     if (pack_dir / "tokenizer.json").exists():
         from mlx_lm.utils import load_tokenizer

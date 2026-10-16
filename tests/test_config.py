@@ -94,3 +94,12 @@ def test_bad_tuning_values_raise(tmp_path, line):
 def test_ssd_tier_defaults_and_kv_dir_resolves_against_the_file(tmp_path):
     c = EngineConfig.read(_write(tmp_path, 'pack_dir = "p"\n'))
     assert c.kv_tier is True and c.kv_disk_gb == 10.0 and c.kv_dir == str(tmp_path / "kvcache")
+
+
+def test_kv_fused_decode_defaults_off_and_needs_8_bit(tmp_path):
+    assert EngineConfig.read(_write(tmp_path, 'pack_dir = "p"\n')).kv_fused_decode is False
+    assert EngineConfig.read(REPO / "moestream.toml").kv_fused_decode is False
+    assert EngineConfig.read(_write(tmp_path, 'pack_dir = "p"\nkv_fused_decode = true\n')).kv_fused_decode
+    for line in ("kv_fused_decode = 1", "kv_bits = 4\nkv_fused_decode = true"):
+        with pytest.raises(ValueError, match="kv_fused_decode"):
+            EngineConfig.read(_write(tmp_path, f'pack_dir = "p"\n{line}\n'))
